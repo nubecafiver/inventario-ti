@@ -3030,28 +3030,64 @@ function renderFotosEquipo(equipoId){
     +'</label>'
     +'</div></div>'
     +'<div style="display:flex;flex-wrap:wrap;gap:0;">'+fotosHTML+'</div>'
-    +'<div style="font-size:10px;color:#9ca3af;margin-top:8px;">Las fotos se guardan como URL en Firebase. Tamaño máximo recomendado: 2MB.</div>'
+    +'<div style="font-size:10px;color:#9ca3af;margin-top:8px;">Las fotos se comprimen automáticamente (1280 px) antes de guardarse. Límite total por equipo: ~1 MB entre fotos y resguardos.</div>'
     +'</div>';
+}
+
+// ── Compresión de imágenes (evita pasar el límite de 1 MB por documento de Firestore) ──
+function comprimirImagen(file, maxLado, calidad, ok, fallo){
+  var url=URL.createObjectURL(file);
+  var img=new Image();
+  img.onload=function(){
+    var r=Math.min(1,maxLado/Math.max(img.width,img.height));
+    var c=document.createElement('canvas');
+    c.width=Math.round(img.width*r); c.height=Math.round(img.height*r);
+    var ctx=c.getContext('2d');
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,c.width,c.height);
+    ctx.drawImage(img,0,0,c.width,c.height);
+    URL.revokeObjectURL(url);
+    ok(c.toDataURL('image/jpeg',calidad));
+  };
+  img.onerror=function(){ URL.revokeObjectURL(url); if(fallo) fallo(); else toast('No se pudo leer la imagen.'); };
+  img.src=url;
+}
+// Firestore permite 1 MB por documento: se deja margen para el resto de los campos
+function _docExcedeLimite(registro, campos){
+  var merged={};
+  Object.keys(registro).forEach(function(k){ merged[k]=registro[k]; });
+  Object.keys(campos).forEach(function(k){ merged[k]=campos[k]; });
+  return JSON.stringify(merged).length > 900000;
+}
+var _MSG_LIMITE='Se alcanzó el límite de almacenamiento de este registro (~1 MB entre fotos y resguardos). Elimina alguno para subir otro.';
+// Lee un archivo: imagen -> comprimida a JPEG; PDF -> tal cual
+function prepararArchivo(file, maxLado, calidad, ok){
+  if(file.type && file.type.indexOf('image/')===0){
+    comprimirImagen(file, maxLado, calidad, ok);
+  } else {
+    var reader=new FileReader();
+    reader.onload=function(ev){ ok(ev.target.result); };
+    reader.readAsDataURL(file);
+  }
 }
 
 function subirFotoEquipo(equipoId, input){
   var file=input.files[0]; if(!file) return;
-  if(file.size>3*1024*1024){toast('La foto es muy grande. Máximo 3MB.');return;}
-  var reader=new FileReader();
-  reader.onload=function(ev){
-    var dataUrl=ev.target.result;
+  input.value='';
+  if(file.size>20*1024*1024){toast('La foto es muy grande. Máximo 20MB.');return;}
+  toast('⏳ Procesando foto...');
+  prepararArchivo(file,1280,0.72,function(dataUrl){
     var e=equipos.find(function(x){return x.id===equipoId;}); if(!e) return;
     var fotos=(e.fotos||[]).concat([{
       url:dataUrl,
       fecha:nowStr(),
       por:curUser?curUser.name:''
     }]);
+    if(_docExcedeLimite(e,{fotos:fotos})){toast(_MSG_LIMITE);return;}
     setSyncUI('saving','Guardando foto...');
     equipoUpdate(equipoId,{fotos:fotos})
       .then(function(){setSyncUI('ok','En linea');toast('Foto guardada');dpTab('fotos');})
       .catch(function(err){setSyncUI('error','Error');toast('Error: '+err.message);});
-  };
-  reader.readAsDataURL(file);
+  });
 }
 
 function deleteFotoEquipo(equipoId, idx){
@@ -3101,10 +3137,10 @@ function renderResguardoTab(equipoId){
 
 function subirResguardo(equipoId, input){
   var file=input.files[0]; if(!file) return;
-  if(file.size>5*1024*1024){toast('Archivo muy grande. Máximo 5MB.');return;}
-  var reader=new FileReader();
-  reader.onload=function(ev){
-    var dataUrl=ev.target.result;
+  input.value='';
+  if(file.size>20*1024*1024){toast('Archivo muy grande. Máximo 20MB.');return;}
+  toast('⏳ Procesando resguardo...');
+  prepararArchivo(file,1600,0.75,function(dataUrl){
     var e=equipos.find(function(x){return x.id===equipoId;}); if(!e) return;
     var resguardos=(e.resguardos||[]).concat([{
       url:dataUrl,
@@ -3112,12 +3148,12 @@ function subirResguardo(equipoId, input){
       fecha:nowStr(),
       por:curUser?curUser.name:''
     }]);
+    if(_docExcedeLimite(e,{resguardos:resguardos})){toast(_MSG_LIMITE+' (Si es PDF, usa uno más ligero o sube una foto.)');return;}
     setSyncUI('saving','Guardando resguardo...');
     equipoUpdate(equipoId,{resguardos:resguardos})
       .then(function(){setSyncUI('ok','En linea');toast('Resguardo guardado');dpTab('resguardo');})
       .catch(function(err){setSyncUI('error','Error');toast('Error: '+err.message);});
-  };
-  reader.readAsDataURL(file);
+  });
 }
 
 function deleteResguardo(equipoId, idx){
@@ -4716,18 +4752,17 @@ function renderResguardoCelular(celId){
     +'<input type="file" accept="image/*,.pdf" style="display:none;" onchange="subirResguardoCelular(\''+celId+'\',this)">'
     +'</label>'
     +'</div>'
-    +'<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:11px;color:#92400e;">💡 Puedes subir el PDF del resguardo firmado o una foto de él. Máximo 5 MB.</div>'
+    +'<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:11px;color:#92400e;">💡 Puedes subir el PDF del resguardo firmado o una foto de él. Las fotos se comprimen solas; los PDF deben pesar menos de ~600 KB.</div>'
     +docsHTML
     +'</div>';
 }
 
 function subirResguardoCelular(celId, input){
   var file=input.files[0]; if(!file) return;
-  if(file.size>5*1024*1024){toast('Archivo muy grande. Máximo 5 MB.');return;}
-  toast('⏳ Subiendo resguardo...');
-  var reader=new FileReader();
-  reader.onload=function(ev){
-    var dataUrl=ev.target.result;
+  input.value='';
+  if(file.size>20*1024*1024){toast('Archivo muy grande. Máximo 20 MB.');return;}
+  toast('⏳ Procesando resguardo...');
+  prepararArchivo(file,1600,0.75,function(dataUrl){
     var cel=celulares.find(function(x){return x.id===celId;}); if(!cel) return;
     var resguardos=(cel.resguardos||[]).concat([{
       url:dataUrl,
@@ -4735,12 +4770,12 @@ function subirResguardoCelular(celId, input){
       fecha:nowStr(),
       por:curUser?curUser.name:''
     }]);
+    if(_docExcedeLimite(cel,{resguardos:resguardos})){toast(_MSG_LIMITE+' (Si es PDF, usa uno más ligero o sube una foto.)');return;}
     setSyncUI('saving','Guardando...');
     db.collection('celulares').doc(celId).update({resguardos:resguardos})
-      .then(function(){setSyncUI('ok','En linea');toast('✅ Resguardo guardado');celTab('resguardo');})
+      .then(function(){cel.resguardos=resguardos;_guardarCache();setSyncUI('ok','En linea');toast('✅ Resguardo guardado');celTab('resguardo');})
       .catch(function(err){setSyncUI('error','Error');toast('Error: '+err.message);});
-  };
-  reader.readAsDataURL(file);
+  });
 }
 
 function deleteResguardoCelular(celId, idx){
@@ -4748,7 +4783,7 @@ function deleteResguardoCelular(celId, idx){
   var cel=celulares.find(function(x){return x.id===celId;}); if(!cel) return;
   var resguardos=(cel.resguardos||[]).filter(function(_,i){return i!==idx;});
   db.collection('celulares').doc(celId).update({resguardos:resguardos})
-    .then(function(){toast('Resguardo eliminado');celTab('resguardo');})
+    .then(function(){cel.resguardos=resguardos;_guardarCache();toast('Resguardo eliminado');celTab('resguardo');})
     .catch(function(err){toast('Error: '+err.message);});
 }
 
