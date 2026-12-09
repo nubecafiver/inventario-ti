@@ -1773,6 +1773,21 @@ function _fsDoc(fields){
   return obj;
 }
 
+function _renderVistaActual(){
+  if(_modoCampo) actualizarStatsCampo();
+  else if(curView==='dashboard') renderDashboard();
+  if(curView==='inventario')   renderInventario();
+  if(curView==='qr')           renderQR();
+  if(curView==='obsoletos')    renderObsoletos();
+  if(curView==='etiquetas')    renderEtiquetas();
+  if(curView==='reparaciones') renderReparaciones();
+  if(curView==='celulares')    renderCelulares();
+  if(curView==='licencias')    renderLicencias();
+  if(curView==='simulador')    renderSimulador();
+  if(curView==='reportes')     renderReportes();
+  if(openEquipoId)             dpTab(dpCurTab);
+}
+
 function _refrescarFirestore(silencioso){
   if(!silencioso) setSyncUI('saving','Actualizando...');
   else {
@@ -1823,17 +1838,7 @@ function _refrescarFirestore(silencioso){
         switchView('dashboard');
         checkQRHash();
       } else {
-        if(_modoCampo) actualizarStatsCampo();
-        else if(curView==='dashboard') renderDashboard();
-        if(curView==='inventario')   renderInventario();
-        if(curView==='qr')           renderQR();
-        if(curView==='obsoletos')    renderObsoletos();
-        if(curView==='etiquetas')    renderEtiquetas();
-        if(curView==='reparaciones') renderReparaciones();
-        if(curView==='celulares')    renderCelulares();
-        if(curView==='licencias')    renderLicencias();
-        if(curView==='simulador')    renderSimulador();
-        if(openEquipoId)             dpTab(dpCurTab);
+        _renderVistaActual();
       }
     }).catch(function(err){
       console.error('Error REST Firestore:', err);
@@ -1877,11 +1882,36 @@ window.addEventListener('hashchange', function(){
   checkQRHash();
 });
 
+// Campos que SOLO se escriben desde su propia función (subir/borrar foto, resguardo).
+// fbSave nunca los toca, así una edición del formulario no puede pisarlos.
+var _CAMPOS_PROTEGIDOS = ['fotos','resguardos'];
+
 function fbSave(e){
   setSyncUI('saving','Guardando...');
-  db.collection('equipos').doc(e.id).set(cleanObj(e))
-    .then(function(){setSyncUI('ok','En línea ✓');})
-    .catch(function(e){setSyncUI('error','Error');toast('⚠️ '+e.message);});
+  var payload = cleanObj(e);
+  _CAMPOS_PROTEGIDOS.forEach(function(k){ delete payload[k]; });
+  // merge:true => solo se escriben los campos enviados; el resto del documento
+  // (fotos, resguardos, estatus, descapitalizado, etiquetado...) se conserva.
+  db.collection('equipos').doc(e.id).set(payload,{merge:true})
+    .then(function(){
+      // Reflejar el guardado en memoria y caché (no hay listener en tiempo real)
+      var local = equipos.find(function(x){return x.id===e.id;});
+      if(local){ Object.keys(payload).forEach(function(k){ local[k]=payload[k]; }); }
+      else { equipos.push(payload); }
+      _guardarCache();
+      setSyncUI('ok','En línea ✓');
+      _renderVistaActual();
+    })
+    .catch(function(err){setSyncUI('error','Error');toast('⚠️ '+err.message);});
+}
+
+// Actualiza campos puntuales de un equipo en Firestore Y en memoria/caché.
+function equipoUpdate(id, campos){
+  return db.collection('equipos').doc(id).update(campos).then(function(){
+    var local = equipos.find(function(x){return x.id===id;});
+    if(local){ Object.keys(campos).forEach(function(k){ local[k]=campos[k]; }); }
+    _guardarCache();
+  });
 }
 
 // VIEW SWITCH
@@ -2184,14 +2214,15 @@ function saveObsoleto(){
   };
   console.log('Guardando obsoleto:', JSON.stringify(doc));
   setSyncUI('saving','Guardando...');
-  db.collection('equipos').doc(id).set(doc)
+  db.collection('equipos').doc(id).set(doc,{merge:true})
     .then(function(){
       setSyncUI('ok','En linea');
       closeFormObsoleto();
       // Agregar al array local inmediatamente sin esperar onSnapshot
       var existe = equipos.findIndex(function(e){return e.id===doc.id;});
-      if(existe>=0) equipos[existe]=doc;
+      if(existe>=0) Object.keys(doc).forEach(function(k){equipos[existe][k]=doc[k];});
       else equipos.push(doc);
+      _guardarCache();
       toast('✅ ' + (m._editId?'Equipo actualizado':'Equipo obsoleto registrado'));
       switchView('obsoletos');
       renderObsoletos();
@@ -3016,7 +3047,7 @@ function subirFotoEquipo(equipoId, input){
       por:curUser?curUser.name:''
     }]);
     setSyncUI('saving','Guardando foto...');
-    db.collection('equipos').doc(equipoId).update({fotos:fotos})
+    equipoUpdate(equipoId,{fotos:fotos})
       .then(function(){setSyncUI('ok','En linea');toast('Foto guardada');dpTab('fotos');})
       .catch(function(err){setSyncUI('error','Error');toast('Error: '+err.message);});
   };
@@ -3027,7 +3058,7 @@ function deleteFotoEquipo(equipoId, idx){
   if(!confirm('¿Eliminar esta foto?')) return;
   var e=equipos.find(function(x){return x.id===equipoId;}); if(!e) return;
   var fotos=(e.fotos||[]).filter(function(_,i){return i!==idx;});
-  db.collection('equipos').doc(equipoId).update({fotos:fotos})
+  equipoUpdate(equipoId,{fotos:fotos})
     .then(function(){toast('Foto eliminada');dpTab('fotos');})
     .catch(function(err){toast('Error: '+err.message);});
 }
@@ -3082,7 +3113,7 @@ function subirResguardo(equipoId, input){
       por:curUser?curUser.name:''
     }]);
     setSyncUI('saving','Guardando resguardo...');
-    db.collection('equipos').doc(equipoId).update({resguardos:resguardos})
+    equipoUpdate(equipoId,{resguardos:resguardos})
       .then(function(){setSyncUI('ok','En linea');toast('Resguardo guardado');dpTab('resguardo');})
       .catch(function(err){setSyncUI('error','Error');toast('Error: '+err.message);});
   };
@@ -3093,7 +3124,7 @@ function deleteResguardo(equipoId, idx){
   if(!confirm('¿Eliminar este resguardo?')) return;
   var e=equipos.find(function(x){return x.id===equipoId;}); if(!e) return;
   var resguardos=(e.resguardos||[]).filter(function(_,i){return i!==idx;});
-  db.collection('equipos').doc(equipoId).update({resguardos:resguardos})
+  equipoUpdate(equipoId,{resguardos:resguardos})
     .then(function(){toast('Resguardo eliminado');dpTab('resguardo');})
     .catch(function(err){toast('Error: '+err.message);});
 }
@@ -4732,8 +4763,8 @@ var etiqFilter={q:'',area:'',plaza:'',solo:'todos'};
 function toggleEtiquetado(id){
   var e=equipos.find(function(x){return x.id===id;}); if(!e) return;
   var nuevo=!e.etiquetado;
-  db.collection('equipos').doc(id).update({etiquetado:nuevo,etiquetadoTs:nuevo?nowStr():'',etiquetadoBy:curUser?curUser.name:''})
-    .then(function(){toast(nuevo?'✅ Marcado como etiquetado':'⬜ Desmarcado');})
+  equipoUpdate(id,{etiquetado:nuevo,etiquetadoTs:nuevo?nowStr():'',etiquetadoBy:curUser?curUser.name:''})
+    .then(function(){toast(nuevo?'✅ Marcado como etiquetado':'⬜ Desmarcado');if(curView==='etiquetas')renderEtiquetas();})
     .catch(function(){toast('Error al guardar');});
 }
 
